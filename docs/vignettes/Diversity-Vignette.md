@@ -58,7 +58,7 @@ head(clones, 5)
 ```
 
 ```
-## # A tibble: 5 x 4
+## # A tibble: 5 × 4
 ## # Groups:   sample_id [1]
 ##   sample_id clone_id seq_count seq_freq
 ##   <chr>        <dbl>     <int>    <dbl>
@@ -85,7 +85,7 @@ head(clones, 5)
 ```
 
 ```
-## # A tibble: 5 x 7
+## # A tibble: 5 × 7
 ## # Groups:   sample_id, c_call [2]
 ##   sample_id c_call clone_id seq_count copy_count seq_freq copy_freq
 ##   <chr>     <chr>     <dbl>     <int>      <dbl>    <dbl>     <dbl>
@@ -185,7 +185,7 @@ print(isotype_test@tests)
 ```
 
 ```
-## # A tibble: 18 x 5
+## # A tibble: 18 × 5
 ##    test         q     delta_mean delta_sd pvalue
 ##    <chr>        <chr>      <dbl>    <dbl>  <dbl>
 ##  1 IGHA != IGHD 0         138.       7.85   0   

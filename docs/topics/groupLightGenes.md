@@ -98,7 +98,7 @@ clonal subgroups. Heavy chain sequences in clones with no light chain
 data  will have `NA` in `vj_group_light`. Unpaired heavy 
 chain sequences within clones that do have light chain data will be 
 assigned to the nearest light chain subgroup based on Hamming 
-distance to paired heavy chains.
+distance to paired heavy chains using the column provided in the `sequence_alignment` parameter.
 
 If `junc_len` is supplied, grouping will be based on V gene, 
 J gene, and junction length simultaneously. The output column name 
@@ -118,7 +118,7 @@ the function returns an error message and stops.
 
 Heavy chain sequences lacking a paired light chain (i.e., no light chain row shares
 the same `cell_id`) are assigned to a vj_group_light value based on 
-Hamming distance to paired heavy chain sequences within the same clone. In the 
+Hamming distance to paired heavy chain sequences within the same clone using the sequence provided in the `sequence_alignment` parameter. In the 
 case of ties, the largest vj_group_light is preferred; if vj_group_light sizes 
 are equal, the lowest-numbered vj_group_light is used.
 
@@ -128,15 +128,15 @@ will be treated as if it were a unpaired cell. The resulting grouping will be
 applied to the light chain sequence. 
 
 Cells with ambiguous V or J calls or cells with multiple light chains will be 
-transitively linked within a clone, analogous to single-linking clustering. If 
-first = FALSE then this transitive linking only happens when there are mutliple
+linked within a clone, analogous to single-linkage clustering on the heavy chain. If 
+first = TRUE then this transitive linking only happens when there are multiple
 light chains to a cell that fall into different groups. 
 
 Specifying `junc_len` will force `groupLightGenes` to perform grouping
 based on V gene, J gene, and junction length simultaneously. If `junc_len=NULL`,
 grouping is based on V gene and J gene only.
 
-All rows containing `NA` values in any of the `v_call`, `j_call`,
+All heavy chain sequences containing `NA` values in any of the `v_call`, `j_call`,
 and `junc_len` (if `junc_len != NULL`) columns will be removed by 
 the internal `groupGenes` call. A warning will be issued when this occurs.
 
