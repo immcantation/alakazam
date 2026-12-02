@@ -1528,7 +1528,7 @@ sortGenes <- function(genes, method = c("name", "position")) {
 #'           data  will have \code{NA} in \code{vj_group_light}. Unpaired heavy 
 #'           chain sequences within clones that do have light chain data will be 
 #'           assigned to the nearest light chain subgroup based on Hamming 
-#'           distance to paired heavy chains.
+#'           distance to paired heavy chains using the column provided in the \code{sequence_alignment} parameter.
 #'
 #'           If \code{junc_len} is supplied, grouping will be based on V gene, 
 #'           J gene, and junction length simultaneously. The output column name 
@@ -1545,7 +1545,7 @@ sortGenes <- function(genes, method = c("name", "position")) {
 #'
 #' Heavy chain sequences lacking a paired light chain (i.e., no light chain row shares
 #' the same \code{cell_id}) are assigned to a vj_group_light value based on 
-#' Hamming distance to paired heavy chain sequences within the same clone. In the 
+#' Hamming distance to paired heavy chain sequences within the same clone using the sequence provided in the \code{sequence_alignment} parameter. In the 
 #' case of ties, the largest vj_group_light is preferred; if vj_group_light sizes 
 #' are equal, the lowest-numbered vj_group_light is used.
 #' 
@@ -1555,15 +1555,15 @@ sortGenes <- function(genes, method = c("name", "position")) {
 #' applied to the light chain sequence. 
 #' 
 #' Cells with ambiguous V or J calls or cells with multiple light chains will be 
-#' transitively linked within a clone, analogous to single-linking clustering. If 
-#' first = FALSE then this transitive linking only happens when there are mutliple
+#' linked within a clone, analogous to single-linkage clustering on the heavy chain. If 
+#' first = TRUE then this transitive linking only happens when there are multiple
 #' light chains to a cell that fall into different groups. 
 #'
 #' Specifying \code{junc_len} will force \code{groupLightGenes} to perform grouping
 #' based on V gene, J gene, and junction length simultaneously. If \code{junc_len=NULL},
 #' grouping is based on V gene and J gene only.
 #'
-#' All rows containing \code{NA} values in any of the \code{v_call}, \code{j_call},
+#' All heavy chain sequences containing \code{NA} values in any of the \code{v_call}, \code{j_call},
 #' and \code{junc_len} (if \code{junc_len != NULL}) columns will be removed by 
 #' the internal \code{groupGenes} call. A warning will be issued when this occurs.
 #'
