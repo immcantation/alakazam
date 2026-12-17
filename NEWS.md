@@ -25,6 +25,16 @@ Sequence:
   stopped with an error. Missing sequences are now kept as they are, not 
   collapsed.
 
+Gene Usage:
+
++ Added the `split_ambiguous` argument to `countGenes`. When `TRUE`, ambiguous 
+  comma-delimited calls are split and each call is counted with a weight of 
+  `1/n`, where `n` is the number of unique calls (`collapse=TRUE`) or of all 
+  calls (`collapse=FALSE`). Copy numbers are split with the same weights, and 
+  in clone mode ties for the most common gene split the clone equally.
++ `getSegment` and related functions now return `NA` instead of the string 
+  `"NA"` for missing calls when `first=FALSE` and `collapse=TRUE`.
+
 Version 1.5.0: September 28, 2026
 -------------------------------------------------------------------------------
 

@@ -321,6 +321,148 @@ test_that("countGenes", {
     )
 })
 
+test_that("countGenes splits ambiguous calls with split_ambiguous", {
+    db_amb <- data.frame(
+        sequence_id = 1:5,
+        sample = c("S1", "S1", "S1", "S2", "S2"),
+        v_call = c(
+            "IGHV1-2*02",
+            "IGHV1-2*02,IGHV1-69*01",
+            "IGHV1-2*02,IGHV1-2*04,IGHV3-23*01",
+            "IGHV3-23*01,IGHV1-69*01",
+            "IGKV1-5*03"
+        ),
+        dupcount = c(2, 4, 3, 1, 5),
+        clone = c(1, 1, 2, 3, 4),
+        stringsAsFactors = FALSE
+    )
+    getCount <- function(tab, g, col = "seq_count") { tab[[col]][which(tab$gene == g)] }
+
+    # Default behavior is unchanged: only the first call is counted, as integers
+    genes <- countGenes(db_amb, gene = "v_call", mode = "gene")
+    expect_equal(getCount(genes, "IGHV1-2"), 3L)
+    expect_equal(getCount(genes, "IGHV3-23"), 1L)
+    expect_false("IGHV1-69" %in% genes$gene)
+    expect_type(genes$seq_count, "integer")
+
+    # Gene level, collapse = TRUE: 1/n with n unique genes
+    # (IGHV1-2*02,IGHV1-2*04,IGHV3-23*01 -> IGHV1-2 1/2, IGHV3-23 1/2)
+    genes <- countGenes(db_amb, gene = "v_call", mode = "gene", split_ambiguous = TRUE)
+    expect_equal(getCount(genes, "IGHV1-2"), 2)
+    expect_equal(getCount(genes, "IGHV1-69"), 1)
+    expect_equal(getCount(genes, "IGHV3-23"), 1)
+    expect_equal(getCount(genes, "IGKV1-5"), 1)
+    expect_equal(getCount(genes, "IGHV1-2", "seq_freq"), 0.5)
+    expect_equal(getCount(genes, "IGHV1-69", "seq_freq"), 0.25)
+    expect_equal(unique(genes$locus_count[genes$locus == "IGH"]), 4)
+    # Every sequence still contributes a total of 1
+    expect_equal(sum(genes$seq_count), nrow(db_amb))
+    expect_equal(sum(genes$seq_freq[genes$locus == "IGH"]), 1)
+
+    # Gene level, collapse = FALSE: 1/n with n all calls, repeats add up
+    # (IGHV1-2*02,IGHV1-2*04,IGHV3-23*01 -> IGHV1-2 2/3, IGHV3-23 1/3)
+    genes <- countGenes(db_amb,
+        gene = "v_call", mode = "gene",
+        split_ambiguous = TRUE, collapse = FALSE
+    )
+    expect_equal(getCount(genes, "IGHV1-2"), 1 + 1 / 2 + 2 / 3)
+    expect_equal(getCount(genes, "IGHV3-23"), 1 / 3 + 1 / 2)
+    expect_equal(getCount(genes, "IGHV1-69"), 1)
+    expect_equal(sum(genes$seq_count), nrow(db_amb))
+
+    # Allele level: three distinct alleles in sequence 3
+    genes <- countGenes(db_amb, gene = "v_call", mode = "allele", split_ambiguous = TRUE)
+    expect_equal(getCount(genes, "IGHV1-2*02"), 1 + 1 / 2 + 1 / 3)
+    expect_equal(getCount(genes, "IGHV1-2*04"), 1 / 3)
+    expect_equal(getCount(genes, "IGHV3-23*01"), 1 / 3 + 1 / 2)
+    expect_equal(getCount(genes, "IGHV1-69*01"), 1)
+
+    # Family level: ambiguity collapses within the same family
+    genes <- countGenes(db_amb, gene = "v_call", mode = "family", split_ambiguous = TRUE)
+    expect_equal(getCount(genes, "IGHV1"), 3)
+    expect_equal(getCount(genes, "IGHV3"), 1)
+
+    # asis mode splits the raw values
+    genes <- countGenes(db_amb, gene = "v_call", mode = "asis", split_ambiguous = TRUE)
+    expect_equal(getCount(genes, "IGHV1-2*04"), 1 / 3)
+    expect_false(any(grepl(",", genes$gene)))
+
+    # Groups and fill
+    genes <- countGenes(db_amb,
+        gene = "v_call", groups = "sample", mode = "gene",
+        split_ambiguous = TRUE, fill = TRUE
+    )
+    s1 <- genes[genes$sample == "S1", ]
+    s2 <- genes[genes$sample == "S2", ]
+    expect_equal(getCount(s1, "IGHV1-2"), 2)
+    expect_equal(getCount(s1, "IGHV1-69"), 0.5)
+    expect_equal(getCount(s1, "IGHV3-23"), 0.5)
+    expect_equal(getCount(s1, "IGKV1-5"), 0)
+    expect_equal(getCount(s2, "IGHV1-2"), 0)
+    expect_equal(getCount(s2, "IGHV3-23", "seq_freq"), 0.5)
+
+    # Copy numbers are split with the same weights
+    genes <- countGenes(db_amb,
+        gene = "v_call", mode = "gene",
+        copy = "dupcount", split_ambiguous = TRUE
+    )
+    expect_equal(getCount(genes, "IGHV1-2", "copy_count"), 2 + 4 / 2 + 3 / 2)
+    expect_equal(getCount(genes, "IGHV1-69", "copy_count"), 4 / 2 + 1 / 2)
+    expect_equal(getCount(genes, "IGHV3-23", "copy_count"), 3 / 2 + 1 / 2)
+    expect_equal(unique(genes$locus_copy_count[genes$locus == "IGH"]), 10)
+    expect_equal(getCount(genes, "IGHV1-2", "copy_freq"), 0.55)
+
+    # Clones: weighted counts pick the gene; ties split the clone
+    # clone 1: IGHV1-2 1.5 vs IGHV1-69 0.5 -> IGHV1-2
+    # clone 2: IGHV1-2 0.5 vs IGHV3-23 0.5 -> tie, 0.5 each
+    # clone 3: IGHV3-23 0.5 vs IGHV1-69 0.5 -> tie, 0.5 each
+    genes <- countGenes(db_amb,
+        gene = "v_call", mode = "gene",
+        clone = "clone", split_ambiguous = TRUE
+    )
+    expect_equal(getCount(genes, "IGHV1-2", "clone_count"), 1.5)
+    expect_equal(getCount(genes, "IGHV3-23", "clone_count"), 1)
+    expect_equal(getCount(genes, "IGHV1-69", "clone_count"), 0.5)
+    expect_equal(getCount(genes, "IGHV1-2", "clone_freq"), 0.5)
+    expect_equal(unique(genes$locus_clone_count[genes$locus == "IGH"]), 3)
+
+    # NAs are kept as a single NA call when remove_na = FALSE
+    db_amb_na <- db_amb
+    db_amb_na$v_call[1] <- NA
+    genes <- countGenes(db_amb_na,
+        gene = "v_call", mode = "gene",
+        split_ambiguous = TRUE, remove_na = FALSE
+    )
+    expect_equal(genes$seq_count[is.na(genes$gene)], 1)
+    expect_equal(getCount(genes, "IGHV1-2"), 1)
+
+    # Single-cell data
+    db_sc <- data.frame(
+        cell_id = c("c1", "c1", "c2", "c3"),
+        v_call = c("IGHV1-2*02,IGHV1-69*01", "IGKV1-5*03", "IGHV1-2*02", "IGHV1-69*01,IGHV3-23*01"),
+        clone = c(1, 1, 1, 2),
+        stringsAsFactors = FALSE
+    )
+    genes <- countGenes(db_sc, gene = "v_call", mode = "gene", split_ambiguous = TRUE)
+    expect_equal(getCount(genes, "IGHV1-2"), 1.5)
+    expect_equal(getCount(genes, "IGHV1-69"), 1)
+    expect_equal(getCount(genes, "IGHV3-23"), 0.5)
+    expect_equal(getCount(genes, "IGHV1-2", "seq_freq"), 0.5)
+
+    genes <- countGenes(db_sc,
+        gene = "v_call", mode = "gene",
+        clone = "clone", split_ambiguous = TRUE
+    )
+    expect_equal(getCount(genes, "IGHV1-2", "clone_count"), 1)
+    expect_equal(getCount(genes, "IGHV1-69", "clone_count"), 0.5)
+    expect_equal(getCount(genes, "IGHV3-23", "clone_count"), 0.5)
+
+    # Real data: totals are preserved
+    genes <- countGenes(db, gene = "V_CALL", mode = "gene", split_ambiguous = TRUE)
+    expect_equal(sum(genes$seq_count), nrow(db))
+    expect_equal(sum(genes$seq_freq), 1)
+})
+
 test_that("countGenes works for single-cell", {
     # Without copy numbers
     expect_warning(genes <- countGenes(db_gg, gene = "v_call", groups = "subject_id", mode = "family"), "Mixed bulk and single-cell data")
