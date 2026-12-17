@@ -37,6 +37,19 @@
 #'                        Otherwise, keeps those rows and considers \code{NA} as a gene in the final counts
 #'                        and relative abundances.
 #' @param   cell_id  name of the \code{data} column containing the cell identifiers for each sequence.
+#' @param   split_ambiguous  if \code{TRUE}, ambiguous calls delimited by commas
+#'                   (e.g. \code{"IGHV1-2*02,IGHV1-69*01"}) are split and each call is
+#'                   counted with a fractional weight of \code{1/n}, so that every sequence
+#'                   still contributes a total of 1. When \code{collapse=TRUE}, \code{n} is
+#'                   the number of unique calls after extracting the allele, gene or family
+#'                   (e.g. \code{"IGHV1-2*02,IGHV1-2*04"} counts as 1 for IGHV1-2 in
+#'                   \code{mode="gene"}); when \code{collapse=FALSE}, \code{n} is the total
+#'                   number of calls and repeated calls add up their weights.
+#'                   Setting this to \code{TRUE} overrides \code{first}. When \code{clone}
+#'                   is specified, the weighted counts are used to pick the most common
+#'                   gene within each clone, and ties split the clone equally among the
+#'                   tied genes. With \code{split_ambiguous=TRUE}, count columns are
+#'                   fractional (numeric) values.
 #'
 #' @return   A data.frame summarizing family, gene or allele counts and frequencies
 #'           with columns:
@@ -88,9 +101,16 @@
 #'     mode = "allele", fill = TRUE
 #' )
 #'
+#' # Split ambiguous calls into fractional counts
+#' genes <- countGenes(ExampleDb,
+#'     gene = "v_call", groups = "sample_id",
+#'     mode = "gene", split_ambiguous = TRUE
+#' )
+#'
 #' @export
 countGenes <- function(data, gene, groups = NULL, copy = NULL, clone = NULL, fill = FALSE, first = TRUE, collapse = TRUE,
-                       mode = c("gene", "allele", "family", "asis"), cell_id = "cell_id", remove_na = TRUE) {
+                       mode = c("gene", "allele", "family", "asis"), cell_id = "cell_id", remove_na = TRUE,
+                       split_ambiguous = FALSE) {
 
     ## DEBUG
     # data=ExampleDb; gene="c_call"; groups=NULL; mode="gene"; clone="clone_id"
@@ -133,7 +153,19 @@ countGenes <- function(data, gene, groups = NULL, copy = NULL, clone = NULL, fil
             gene = getGene,
             family = getFamily
         )
-        data[[gene]] <- gene_func(data[[gene]], first = first, collapse = collapse)
+        data[[gene]] <- gene_func(data[[gene]],
+            first = first & !split_ambiguous,
+            collapse = collapse
+        )
+    }
+
+    # Weight of each row in the counts. Integer 1 unless ambiguous calls are split,
+    # so that the count columns keep their integer type by default.
+    weight_col <- ".count_weight"
+    if (split_ambiguous) {
+        data <- splitAmbiguousCalls(data, gene, weight_col, collapse = collapse)
+    } else {
+        data[[weight_col]] <- rep(1L, nrow(data))
     }
 
     # Tabulate abundance
@@ -162,10 +194,11 @@ countGenes <- function(data, gene, groups = NULL, copy = NULL, clone = NULL, fil
                 dplyr::ungroup() %>%
                 dplyr::select(!!!rlang::syms(c(groups, "cell_count")))
             gene_tab_count <- data %>%
-                dplyr::select(!!!rlang::syms(c(groups, gene, cell_id))) %>%
-                dplyr::distinct() %>%
+                dplyr::select(!!!rlang::syms(c(groups, gene, cell_id, weight_col))) %>%
+                dplyr::group_by(!!!rlang::syms(c(groups, gene, cell_id))) %>%
+                dplyr::summarize(!!weight_col := max(!!rlang::sym(weight_col)), .groups = "drop") %>%
                 dplyr::group_by(!!!rlang::syms(c(groups, gene))) %>%
-                dplyr::summarize(seq_count = n())
+                dplyr::summarize(seq_count = sum(!!rlang::sym(weight_col)))
             if (nrow(cell_num) > 1) {
                 gene_tab <- gene_tab_count %>%
                     dplyr::left_join(cell_num, by = groups) %>%
@@ -183,13 +216,11 @@ countGenes <- function(data, gene, groups = NULL, copy = NULL, clone = NULL, fil
                 dplyr::group_by(!!!rlang::syms(c(groups, gene, cell_id))) %>%
                 dplyr::distinct() %>%
                 dplyr::group_by(!!!rlang::syms(c(groups, clone, gene))) %>%
-                dplyr::mutate(clone_gene_count = n()) %>%
+                dplyr::mutate(clone_gene_count = sum(!!rlang::sym(weight_col))) %>%
                 dplyr::ungroup() %>%
-                dplyr::group_by(!!!rlang::syms(c(groups, clone))) %>%
-                dplyr::slice(which.max(!!rlang::sym("clone_gene_count"))) %>%
-                dplyr::ungroup() %>%
+                pickCloneGene(c(groups, clone), gene, split_ambiguous) %>%
                 dplyr::group_by(!!!rlang::syms(c(groups, gene))) %>%
-                dplyr::summarize(clone_count = n()) %>%
+                dplyr::summarize(clone_count = sum(!!rlang::sym("clone_weight"))) %>%
                 dplyr::mutate(clone_freq = !!rlang::sym("clone_count") / sum(!!rlang::sym("clone_count"), na.rm = TRUE)) %>%
                 dplyr::arrange(!!rlang::sym("clone_count"))
         }
@@ -201,10 +232,10 @@ countGenes <- function(data, gene, groups = NULL, copy = NULL, clone = NULL, fil
             }
             locus_tab <- data %>%
                 dplyr::group_by(!!!rlang::syms(unique(c(groups, "locus")))) %>%
-                dplyr::summarize(locus_count = n(), .groups = "drop")
+                dplyr::summarize(locus_count = sum(!!rlang::sym(weight_col)), .groups = "drop")
             gene_tab_count <- data %>%
                 dplyr::group_by(!!!rlang::syms(unique(c(groups, "locus", gene)))) %>%
-                dplyr::summarize(seq_count = n(), .groups = "drop")
+                dplyr::summarize(seq_count = sum(!!rlang::sym(weight_col)), .groups = "drop")
             if (nrow(locus_tab) > 1) {
                 gene_tab <- gene_tab_count %>%
                     dplyr::left_join(locus_tab, by = unique(c(groups, "locus"))) %>%
@@ -235,17 +266,15 @@ countGenes <- function(data, gene, groups = NULL, copy = NULL, clone = NULL, fil
             # Find count of genes within each clone and keep first with maximum count
             clone_gene_tab <- data %>%
                 dplyr::group_by(!!!rlang::syms(unique(c(groups, "locus", clone, gene)))) %>%
-                dplyr::mutate(clone_gene_count = n()) %>%
+                dplyr::mutate(clone_gene_count = sum(!!rlang::sym(weight_col))) %>%
                 dplyr::ungroup() %>%
-                dplyr::group_by(!!!rlang::syms(unique(c(groups, "locus", clone)))) %>%
-                dplyr::slice(which.max(!!rlang::sym("clone_gene_count"))) %>%
-                dplyr::ungroup()
+                pickCloneGene(unique(c(groups, "locus", clone)), gene, split_ambiguous)
             locus_tab <- clone_gene_tab %>%
                 dplyr::group_by(!!!rlang::syms(unique(c(groups, "locus")))) %>%
-                dplyr::summarize(locus_clone_count = n(), .groups = "drop")
+                dplyr::summarize(locus_clone_count = sum(!!rlang::sym("clone_weight")), .groups = "drop")
             gene_tab_count <- clone_gene_tab %>%
                 dplyr::group_by(!!!rlang::syms(unique(c(groups, "locus", gene)))) %>%
-                dplyr::summarize(clone_count = n(), .groups = "drop")
+                dplyr::summarize(clone_count = sum(!!rlang::sym("clone_weight")), .groups = "drop")
             if (nrow(locus_tab) > 1) {
                 gene_tab <- gene_tab_count %>%
                     dplyr::left_join(locus_tab, by = unique(c(groups, "locus"))) %>%
@@ -271,14 +300,14 @@ countGenes <- function(data, gene, groups = NULL, copy = NULL, clone = NULL, fil
             locus_tab <- data %>%
                 dplyr::group_by(!!!rlang::syms(unique(c(groups, "locus")))) %>%
                 dplyr::summarize(
-                    locus_count = length(!!rlang::sym(gene)),
-                    locus_copy_count = sum(!!rlang::sym(copy), na.rm = TRUE), .groups = "drop"
+                    locus_count = sum(!!rlang::sym(weight_col)),
+                    locus_copy_count = sum(!!rlang::sym(copy) * !!rlang::sym(weight_col), na.rm = TRUE), .groups = "drop"
                 )
             gene_tab_count <- data %>%
                 dplyr::group_by(!!!rlang::syms(unique(c(groups, "locus", gene)))) %>%
                 dplyr::summarize(
-                    seq_count = length(!!rlang::sym(gene)),
-                    copy_count = sum(!!rlang::sym(copy), na.rm = TRUE), .groups = "drop"
+                    seq_count = sum(!!rlang::sym(weight_col)),
+                    copy_count = sum(!!rlang::sym(copy) * !!rlang::sym(weight_col), na.rm = TRUE), .groups = "drop"
                 )
             if (nrow(locus_tab) > 1) {
                 gene_tab <- gene_tab_count %>%
@@ -447,7 +476,9 @@ getSegment <- function(segment_call, segment_regex, first = TRUE, collapse = TRU
     if (first) {
         r <- gsub(paste0(sep, ".*$"), "", r)
     } else if (collapse) {
-        r <- sapply(strsplit(r, sep), function(x) paste(unique(x), collapse = sep))
+        r <- sapply(strsplit(r, sep), function(x) {
+            if (length(x) == 1 && is.na(x)) NA_character_ else paste(unique(x), collapse = sep)
+        })
     }
 
     return(r)
@@ -525,6 +556,74 @@ getChain <- function(segment_call, first = TRUE, collapse = TRUE,
 }
 
 #### Utility functions ####
+
+# Split ambiguous comma-delimited calls into one row per call with fractional weights
+#
+# Input:
+#   data:       data.frame.
+#   gene:       name of the column with (possibly ambiguous) calls.
+#   weight_col: name of the weight column to add.
+#   collapse:   if TRUE, each unique call gets weight 1/(number of unique calls);
+#               if FALSE, each call gets 1/(number of calls), and repeated calls
+#               are merged by summing their weights.
+#   sep:        call delimiter.
+#
+# Returns:
+#   data.frame with one row per unique call within each input row and a weight column.
+#   Weights within each input row sum to 1. NA calls are kept with weight 1.
+splitAmbiguousCalls <- function(data, gene, weight_col, collapse = TRUE, sep = ",") {
+    values <- as.character(data[[gene]])
+    calls <- lapply(values, function(v) {
+        x <- trimws(strsplit(v, sep, fixed = TRUE)[[1]])
+        x <- x[!is.na(x) & x != ""]
+        # NA or empty values are kept as they are
+        if (length(x) == 0) {
+            return(list(call = v, weight = 1))
+        }
+        ux <- unique(x)
+        w <- if (collapse) {
+            rep(1 / length(ux), length(ux))
+        } else {
+            as.numeric(table(factor(x, levels = ux))) / length(x)
+        }
+        list(call = ux, weight = w)
+    })
+    n <- vapply(calls, function(x) length(x$call), integer(1))
+    data <- data[rep(seq_len(nrow(data)), n), , drop = FALSE]
+    data[[gene]] <- unlist(lapply(calls, `[[`, "call"), use.names = FALSE)
+    data[[weight_col]] <- unlist(lapply(calls, `[[`, "weight"), use.names = FALSE)
+    rownames(data) <- NULL
+    return(data)
+}
+
+# Keep the most common gene within each clone and assign the clone weight
+#
+# Input:
+#   data:     data.frame with a clone_gene_count column.
+#   by:       columns identifying a clone (grouping variables and clone id).
+#   gene:     name of the gene column.
+#   split:    if FALSE, keep the first gene with the maximum count (weight 1).
+#             If TRUE, keep all genes tied for the maximum count and split the
+#             clone equally among them.
+#
+# Returns:
+#   data.frame with one row per kept clone and gene, with a clone_weight column.
+pickCloneGene <- function(data, by, gene, split = FALSE) {
+    data <- data %>%
+        dplyr::group_by(!!!rlang::syms(by))
+    if (split) {
+        data <- data %>%
+            dplyr::distinct(!!rlang::sym(gene), .keep_all = TRUE) %>%
+            dplyr::filter(abs(!!rlang::sym("clone_gene_count") -
+                max(!!rlang::sym("clone_gene_count"))) < 1e-8) %>%
+            dplyr::mutate(clone_weight = 1 / dplyr::n())
+    } else {
+        data <- data %>%
+            dplyr::slice(which.max(!!rlang::sym("clone_gene_count"))) %>%
+            dplyr::mutate(clone_weight = 1L)
+    }
+    data %>% dplyr::ungroup()
+}
 
 # Get all VJ(L) combinations from one or more chains of the same type
 #
